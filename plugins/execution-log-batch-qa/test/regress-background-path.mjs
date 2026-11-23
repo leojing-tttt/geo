@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
- * v1.0.11 regress: page/content have ZERO fetch(; background alone fetches Agent;
+ * v1.0.12 regress: page/content have ZERO fetch(; background alone fetches Agent;
  * user-facing errors never contain raw "Failed to fetch";
- * no auto-dump / dump-day leftovers.
+ * no auto-dump / dump-day leftovers;
+ * brief (问答) and detail (全部) variants both go through background.
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -32,12 +33,6 @@ for (const rel of pageSources) {
   } else {
     ok(`${rel}: ZERO fetch( substring`);
   }
-  if (/\/download\?variant/.test(src) && !src.includes("background only") && !src.includes("API (background only)")) {
-    // comments documenting API ok if marked background-only
-    if (!/background only|后台/.test(src.slice(Math.max(0, src.indexOf("/download?variant") - 80), src.indexOf("/download?variant") + 40))) {
-      /* allow doc comments */
-    }
-  }
 }
 
 const allPluginSources = [
@@ -64,11 +59,24 @@ for (const rel of allPluginSources) {
   else ok(`${rel}: no auto-dump leftovers`);
 }
 
+const coreSrc = read("shared/batch-qa-core.js");
+if (!coreSrc.includes("a3-batch-qa-download-full")) fail("core missing 批量下载全部 button id");
+else ok("core: 批量下载全部 button present");
+if (!coreSrc.includes("VARIANT_FULL") || !coreSrc.includes('"detail"')) {
+  fail("core missing VARIANT_FULL=detail");
+} else ok("core: VARIANT_FULL=detail");
+if (!coreSrc.includes("用户_全部")) fail("core missing 用户_全部 filename convention");
+else ok("core: 用户_全部 filename convention");
+if (!coreSrc.includes("用户_最近一轮")) fail("core missing Q&A filename footer note");
+else ok("core: Q&A filename footer note kept");
+
 const bgSrc = read("extension/background.js");
 if (!/\bfetch\s*\(/.test(bgSrc)) fail("background.js must fetch Agent downloads");
 else ok("background.js: has fetch( (expected)");
 if (!bgSrc.includes("zipBytesToDataUrl")) fail("background.js missing zipBytesToDataUrl (MV3 data URL path)");
 else ok("background.js: zipBytesToDataUrl present");
+if (!bgSrc.includes('VARIANT_FULL = "detail"')) fail("background missing VARIANT_FULL=detail");
+else ok("background: VARIANT_FULL=detail");
 
 const fetchCalls = [];
 const downloads = [];
@@ -160,8 +168,10 @@ if (!api) {
   fail("missing __A3BatchQaBg");
   process.exit(1);
 }
-if (api.VERSION !== "1.0.11") fail("VERSION want 1.0.11 got " + api.VERSION);
-else ok("VERSION 1.0.11");
+if (api.VERSION !== "1.0.12") fail("VERSION want 1.0.12 got " + api.VERSION);
+else ok("VERSION 1.0.12");
+if (api.VARIANT_FULL !== "detail") fail("VARIANT_FULL want detail got " + api.VARIANT_FULL);
+else ok("api.VARIANT_FULL === detail");
 
 // sanitize must erase raw phrase
 const sanitized = api.sanitizeUserError(new TypeError("Failed to fetch"));
@@ -181,7 +191,7 @@ try {
   }
 }
 
-// happy path
+// happy path — brief (问答) default
 fetchCalls.length = 0;
 downloads.length = 0;
 const result = await api.runBatch(
@@ -199,25 +209,62 @@ const result = await api.runBatch(
   42,
   (m) => portMessages.push(m)
 );
-if (!result.ok) fail("runBatch failed: " + result.text);
+if (!result.ok) fail("runBatch brief failed: " + result.text);
 if (fetchCalls.length !== 2) fail("want 2 background fetches, got " + fetchCalls.length);
+if (!fetchCalls.every((c) => c.url.includes("variant=brief"))) {
+  fail("brief batch URLs: " + fetchCalls.map((c) => c.url).join(" | "));
+} else ok("brief batch uses variant=brief");
 if (fetchCalls.some((c) => c.via !== "background-mock")) fail("non-background fetch");
 if (/Failed to fetch/i.test(result.text || "")) fail("result text contains Failed to fetch");
 if (!downloads.length) fail("expected chrome.downloads.download call");
 else if (!String(downloads[0].url || "").startsWith("data:application/zip;base64,")) {
   fail("download url should be data URL, got " + String(downloads[0].url).slice(0, 40));
 } else {
-  ok("background batch ok via data URL; filenames preserved; no raw Failed to fetch");
+  ok("background brief batch ok via data URL; filenames preserved; no raw Failed to fetch");
 }
 
+// happy path — detail (全部)
+fetchCalls.length = 0;
+downloads.length = 0;
+const fullResult = await api.runBatch(
+  {
+    jobs: [
+      { sessionId: "sess-a", fileName: "张舒怡_全部.txt" },
+      { sessionId: "sess-b", fileName: "李四_全部.txt" },
+    ],
+    bearer: "good-token",
+    authPath: "webRequest",
+    agentBase: "https://agent.a3database.cn/scope",
+    variant: "detail",
+    zipName: "execution-full-test.zip",
+    requestId: "r2",
+  },
+  42,
+  (m) => portMessages.push(m)
+);
+if (!fullResult.ok) fail("runBatch detail failed: " + fullResult.text);
+if (fetchCalls.length !== 2) fail("want 2 detail fetches, got " + fetchCalls.length);
+if (!fetchCalls.every((c) => c.url.includes("variant=detail"))) {
+  fail("detail batch URLs: " + fetchCalls.map((c) => c.url).join(" | "));
+} else ok("detail batch uses variant=detail");
+if (!downloads.length || downloads[0].filename !== "execution-full-test.zip") {
+  fail("expected execution-full-test.zip download, got " + JSON.stringify(downloads[0]));
+} else ok("detail zip filename preserved");
+
+// unknown variant must NOT invent — falls back to brief
+const urlGuess = api.downloadUrl("https://agent.a3database.cn/scope", "s9", "full");
+if (urlGuess.includes("variant=detail")) fail("unknown variant 'full' must not map to detail: " + urlGuess);
+if (!urlGuess.includes("variant=brief")) fail("unknown variant should fall back to brief: " + urlGuess);
+else ok("unknown variant falls back to brief (no guessing)");
+
 const manifest = JSON.parse(read("extension/manifest.json"));
-if (manifest.version !== "1.0.11") fail("manifest " + manifest.version);
+if (manifest.version !== "1.0.12") fail("manifest " + manifest.version);
 if (!(manifest.permissions || []).includes("webRequest")) fail("manifest missing webRequest");
 if (!(manifest.permissions || []).includes("downloads")) fail("manifest missing downloads");
-ok("manifest 1.0.11 webRequest+downloads");
+ok("manifest 1.0.12 webRequest+downloads");
 
 if (process.exitCode) {
   console.error("\nRegression FAILED");
   process.exit(1);
 }
-console.log("\nAll v1.0.11 regress checks passed.");
+console.log("\nAll v1.0.12 regress checks passed.");

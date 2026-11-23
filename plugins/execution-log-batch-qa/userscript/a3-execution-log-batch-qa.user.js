@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         A3 执行记录 · 批量下载问答
+// @name         A3 执行记录 · 批量下载问答/全部
 // @namespace    https://github.com/leojing-tttt/geo
-// @version      1.0.11
-// @description  需 Chrome 扩展 1.0.11（background；手动批量；无自动导出）
+// @version      1.0.12
+// @description  需 Chrome 扩展 1.0.12（background；手动批量问答/全部；无自动导出）
 // @author       geo plugin
 // @match        https://a3-lib.a3database.cn/*
 // @match        https://a3-pre-lib.a3database.cn/*
@@ -15,7 +15,8 @@
   "use strict";
   try {
 /**
- * MAIN-world auth bridge (v1.0.11).
+ * MAIN-world auth bridge (v1.0.12).
+ * Auth capture only — downloads stay in background.
  * No page network API wrappers for Agent downloads. Only:
  *  - soft-observe XHR Authorization (alova may use XHR in some builds)
  *  - optional DOM click on 「下载问答」so background webRequest can capture Bearer
@@ -29,7 +30,7 @@
 
     var SOURCE = "a3-batch-qa";
     var EVENT = "__a3_batch_qa";
-    var VERSION = "1.0.11";
+    var VERSION = "1.0.12";
     var AUTH_MS = 12000;
 
     var agentBearer = "";
@@ -257,12 +258,12 @@
           action: "rejected-use-background",
           count: 0,
         });
-        status("禁止页面下载：请使用扩展后台（重新加载 1.0.11 扩展）", true);
+        status("禁止页面下载：请使用扩展后台（重新加载 1.0.12 扩展）", true);
         emit({
           type: "batch-done",
           requestId: d.requestId,
           ok: false,
-          text: "v1.0.11：页面侧禁止下载 Agent；请确认扩展后台已加载",
+          text: "v1.0.12：页面侧禁止下载 Agent；请确认扩展后台已加载",
         });
         return;
       }
@@ -331,16 +332,18 @@
 })();
 
 /**
- * A3 Agent Center — execution-log batch 「下载问答」 core (v1.0.11+).
+ * A3 Agent Center — execution-log batch 「下载问答/全部」 core (v1.0.12+).
  *
  * Safety rules (do NOT break page load):
  * - UI in ISOLATED: never MutationObserver / history rewrite / Ant Table cell injection
  * - Soft-poll for tr[data-row-key]; UI on document.body only
  * - ZERO page fetch to Agent; refuse batch if background ping fails
  * - Downloads via MV3 background Port; zip stays in background
+ * - Manual click only — no auto-download on page open
  *
  * API (background only):
- *   GET {agentBase}/admin/conversations/{sessionId}/download?variant=brief
+ *   GET {agentBase}/admin/conversations/{sessionId}/download?variant=brief   // 问答
+ *   GET {agentBase}/admin/conversations/{sessionId}/download?variant=detail  // 全部
  */
 (function (root, factory) {
   try {
@@ -359,8 +362,10 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
-  var VERSION = "1.0.11";
-  var VARIANT = "brief";
+  var VERSION = "1.0.12";
+  var VARIANT_BRIEF = "brief";
+  var VARIANT_FULL = "detail";
+  var VARIANT = VARIANT_BRIEF;
   var POLL_MS = 1500;
   var BRIDGE_ACK_MS = 2500;
   var AUTH_WAIT_MS = 14000;
@@ -380,7 +385,7 @@
     var s = String(text == null ? "" : text);
     if (/Failed to fetch/i.test(s)) {
       return s.replace(/Failed to fetch/gi, "网络失败").replace(/TypeError:\s*/gi, "") +
-        "（若仍失败请重新加载 1.0.11 扩展）";
+        "（若仍失败请重新加载 1.0.12 扩展）";
     }
     return s;
   }
@@ -883,20 +888,23 @@
     });
   }
 
-  function buildEntryFilename(user, recent, sessionId, withSessionSuffix) {
+  function buildEntryFilename(user, recent, sessionId, withSessionSuffix, variant) {
     var u = sanitizeFilenamePart(user || "unknown", 60);
-    var r = sanitizeFilenamePart(recent || "unknown", 60);
-    var base = u + "_" + r;
+    var isFull = variant === VARIANT_FULL;
+    var base = isFull
+      ? u + "_全部"
+      : u + "_" + sanitizeFilenamePart(recent || "unknown", 60);
     if (withSessionSuffix) base = base + "_" + shortSessionSuffix(sessionId);
     return base + ".txt";
   }
 
-  function buildJobs(ids) {
+  function buildJobs(ids, variant) {
     var used = Object.create(null);
+    var v = variant === VARIANT_FULL ? VARIANT_FULL : VARIANT_BRIEF;
     return ids.map(function (id) {
       var meta = readRowMeta(id);
-      var name = buildEntryFilename(meta.user, meta.recent, id, false);
-      if (used[name]) name = buildEntryFilename(meta.user, meta.recent, id, true);
+      var name = buildEntryFilename(meta.user, meta.recent, id, false, v);
+      if (used[name]) name = buildEntryFilename(meta.user, meta.recent, id, true, v);
       var n = 2;
       var base = name;
       while (used[name]) {
@@ -904,7 +912,7 @@
         n++;
       }
       used[name] = true;
-      return { sessionId: id, fileName: name, user: meta.user, recent: meta.recent };
+      return { sessionId: id, fileName: name, user: meta.user, recent: meta.recent, variant: v };
     });
   }
 
@@ -1110,11 +1118,17 @@
   }
 
   function updateDownloadButton() {
-    var btn = document.getElementById("a3-batch-qa-download");
-    if (!btn) return;
     var n = selectedIds().length;
-    btn.textContent = n ? "批量下载问答（" + n + "）" : "批量下载问答";
-    btn.disabled = busy || n === 0;
+    var btn = document.getElementById("a3-batch-qa-download");
+    if (btn) {
+      btn.textContent = n ? "批量下载问答（" + n + "）" : "批量下载问答";
+      btn.disabled = busy || n === 0;
+    }
+    var btnFull = document.getElementById("a3-batch-qa-download-full");
+    if (btnFull) {
+      btnFull.textContent = n ? "批量下载全部（" + n + "）" : "批量下载全部";
+      btnFull.disabled = busy || n === 0;
+    }
   }
 
   function onToggle(sessionId, checked) {
@@ -1157,7 +1171,7 @@
     rootEl.id = "a3-batch-qa-root";
     rootEl.innerHTML = [
       '<div id="a3-batch-qa-panel">',
-      "  <header><strong>批量下载问答</strong><span style=\"color:#8c8c8c;font-size:11px\">v" +
+      "  <header><strong>批量下载</strong><span style=\"color:#8c8c8c;font-size:11px\">v" +
         VERSION +
         "</span></header>",
       '  <div class="a3-batch-qa-actions">',
@@ -1165,11 +1179,12 @@
       '    <button type="button" class="secondary" id="a3-batch-qa-clear">清空</button>',
       '    <button type="button" class="secondary" id="a3-batch-qa-refresh-auth">同步鉴权</button>',
       '    <button type="button" id="a3-batch-qa-download" disabled>批量下载问答</button>',
+      '    <button type="button" id="a3-batch-qa-download-full" disabled>批量下载全部</button>',
       "  </div>",
       '  <div id="a3-batch-qa-list"></div>',
       '  <div id="a3-batch-qa-status">v' +
       VERSION +
-      ' · 后台下载防 CORS · 文件名=用户_最近一轮.txt</div>',
+      " · 问答=用户_最近一轮.txt · 全部=用户_全部.txt · 仅手动点击下载</div>",
       "</div>",
       '<button type="button" id="a3-batch-qa-toggle">收起批量下载</button>',
     ].join("");
@@ -1207,7 +1222,12 @@
       }, BRIDGE_ACK_MS);
     });
     document.getElementById("a3-batch-qa-download").addEventListener("click", function () {
-      runBatch().catch(function (err) {
+      runBatch(VARIANT_BRIEF).catch(function (err) {
+        clearBusy(String(err && err.message ? err.message : err), true);
+      });
+    });
+    document.getElementById("a3-batch-qa-download-full").addEventListener("click", function () {
+      runBatch(VARIANT_FULL).catch(function (err) {
         clearBusy(String(err && err.message ? err.message : err), true);
       });
     });
@@ -1217,7 +1237,7 @@
       if (!panel || !btn) return;
       var hide = panel.style.display !== "none";
       panel.style.display = hide ? "none" : "";
-      btn.textContent = hide ? "展开批量下载问答" : "收起批量下载";
+      btn.textContent = hide ? "展开批量下载" : "收起批量下载";
     });
   }
 
@@ -1231,7 +1251,7 @@
     if (rootEl) rootEl.style.display = "";
   }
 
-  function runBatch() {
+  function runBatch(variant) {
     var ids = selectedIds();
     if (!ids.length || busy) return Promise.resolve();
     if (activeBatch) {
@@ -1243,10 +1263,13 @@
       return Promise.resolve();
     }
 
+    var v = variant === VARIANT_FULL ? VARIANT_FULL : VARIANT_BRIEF;
+    var label = v === VARIANT_FULL ? "全部" : "问答";
     busy = true;
     updateDownloadButton();
-    var jobs = buildJobs(ids);
-    var zipName = "execution-qa-" + zipStamp() + ".zip";
+    var jobs = buildJobs(ids, v);
+    var zipName =
+      (v === VARIANT_FULL ? "execution-full-" : "execution-qa-") + zipStamp() + ".zip";
     var requestId = newMsgId();
     var overallMs = Math.min(
       BATCH_OVERALL_CAP_MS,
@@ -1277,7 +1300,7 @@
       }, overallMs);
 
       (async function () {
-        setStatus("0/3 检查扩展后台…");
+        setStatus("0/3 检查扩展后台（" + label + "）…");
         var ping = await pingBackground();
         if (!ping || !ping.ok) {
           throw new Error(BG_REQUIRED_MSG);
@@ -1298,7 +1321,13 @@
         if (!auth || !auth.bearer) {
           throw new Error("鉴权失败：Bearer 为空。请先手动点一次「下载问答」再批量。");
         }
-        setStatus("2/3 鉴权就绪（" + (auth.authPath || "captured") + "），Port → 后台下载…");
+        setStatus(
+          "2/3 鉴权就绪（" +
+            (auth.authPath || "captured") +
+            "），Port → 后台下载" +
+            label +
+            "…"
+        );
 
         ab.ackTimer = setTimeout(function () {
           if (!activeBatch || activeBatch.requestId !== requestId) return;
@@ -1308,6 +1337,7 @@
         startBackgroundBatch({
           type: "batch-download",
           requestId: requestId,
+          variant: v,
           jobs: jobs.map(function (j) {
             return { sessionId: j.sessionId, fileName: j.fileName };
           }),
@@ -1426,6 +1456,8 @@
     agentBase: agentBase,
     apiBase: apiBase,
     VARIANT: VARIANT,
+    VARIANT_BRIEF: VARIANT_BRIEF,
+    VARIANT_FULL: VARIANT_FULL,
     VERSION: VERSION,
   };
 });

@@ -1,14 +1,16 @@
 /**
- * MV3 service worker (v1.0.11).
+ * MV3 service worker (v1.0.12).
  * - Captures Agent Authorization via webRequest (no page download)
  * - Downloads + STORE zip here only (host_permissions)
+ * - variant: brief=问答 | detail=全部 (from page UI / network discovery)
  * - Never surfaces raw English "Failed to fetch" to UI
  */
 /* eslint-disable no-undef */
 "use strict";
 
-var VERSION = "1.0.11";
-var VARIANT = "brief";
+var VERSION = "1.0.12";
+var VARIANT_BRIEF = "brief";
+var VARIANT_FULL = "detail";
 var PER_FILE_MS = 25000;
 
 /** tabId -> { bearer, authPath, at } */
@@ -169,13 +171,18 @@ function zipBytesToDataUrl(bytes) {
   return "data:application/zip;base64," + btoa(binary);
 }
 
-function downloadUrl(agentBase, sessionId) {
+function normalizeVariant(v) {
+  // Page UI: brief=下载问答, detail=下载全部 (discovered from SPA; do not invent aliases)
+  return String(v == null ? "" : v).trim() === VARIANT_FULL ? VARIANT_FULL : VARIANT_BRIEF;
+}
+
+function downloadUrl(agentBase, sessionId, variant) {
   return (
     String(agentBase).replace(/\/+$/, "") +
     "/admin/conversations/" +
     encodeURIComponent(sessionId) +
     "/download?variant=" +
-    encodeURIComponent(VARIANT)
+    encodeURIComponent(normalizeVariant(variant))
   );
 }
 
@@ -184,7 +191,7 @@ function sanitizeUserError(err) {
   var em = String(err && err.message ? err.message : err == null ? "" : err);
   // Strip / remap the exact English CORS/network phrase users complained about
   if (/Failed to fetch/i.test(em) || em === "TypeError: Failed to fetch") {
-    return "后台无法访问 Agent（网络/权限）。请确认已重新加载 1.0.11 扩展且允许 agent.a3database.cn";
+    return "后台无法访问 Agent（网络/权限）。请确认已重新加载 1.0.12 扩展且允许 agent.a3database.cn";
   }
   if (/aborted|AbortError/i.test(em)) return "下载超时（" + PER_FILE_MS / 1000 + "s）";
   if (/NetworkError|net::|ERR_/i.test(em)) {
@@ -204,7 +211,7 @@ function notifyTab(tabId, msg) {
   }
 }
 
-async function fetchOne(agentBase, sessionId, bearer) {
+async function fetchOne(agentBase, sessionId, bearer, variant) {
   if (!bearer) throw new Error("缺少 Agent Bearer（空 token，未发起请求）");
   var ctrl = new AbortController();
   var timer = setTimeout(function () {
@@ -215,7 +222,7 @@ async function fetchOne(agentBase, sessionId, bearer) {
     }
   }, PER_FILE_MS);
   try {
-    var res = await fetch(downloadUrl(agentBase, sessionId), {
+    var res = await fetch(downloadUrl(agentBase, sessionId, variant), {
       method: "GET",
       headers: {
         Accept: "*/*",
@@ -247,7 +254,8 @@ async function runBatch(msg, tabId, push) {
   var jobs = msg.jobs || [];
   var bearer = String(msg.bearer || "").trim();
   var agentBase = String(msg.agentBase || "").trim();
-  var zipName = msg.zipName || "execution-qa.zip";
+  var variant = normalizeVariant(msg.variant);
+  var zipName = msg.zipName || (variant === VARIANT_FULL ? "execution-full.zip" : "execution-qa.zip");
   var requestId = msg.requestId || "";
   var authPath = msg.authPath || "";
 
@@ -289,7 +297,7 @@ async function runBatch(msg, tabId, push) {
       text: "后台下载 " + (i + 1) + "/" + jobs.length + " " + name,
     });
     try {
-      var data = await fetchOne(agentBase, job.sessionId, bearer);
+      var data = await fetchOne(agentBase, job.sessionId, bearer, variant);
       files.push({ name: name, data: data });
     } catch (err) {
       var em = sanitizeUserError(err);
@@ -450,8 +458,11 @@ try {
   if (typeof globalThis !== "undefined") {
     globalThis.__A3BatchQaBg = {
       VERSION: VERSION,
+      VARIANT_BRIEF: VARIANT_BRIEF,
+      VARIANT_FULL: VARIANT_FULL,
       buildZip: buildZip,
       downloadUrl: downloadUrl,
+      normalizeVariant: normalizeVariant,
       runBatch: runBatch,
       fetchOne: fetchOne,
       sanitizeUserError: sanitizeUserError,

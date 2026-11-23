@@ -1,8 +1,10 @@
-# A3 执行记录 · 批量下载问答
+# A3 执行记录 · 批量下载问答 / 全部
 
-在 [Agent 中心 → 执行记录](https://a3-lib.a3database.cn/ai/agent-center/execution-log) 勾选多行，一键把每条「下载问答」的 `.txt` 打成一个 ZIP。
+在 [Agent 中心 → 执行记录](https://a3-lib.a3database.cn/ai/agent-center/execution-log) 勾选多行，一键把每条「下载问答」或「下载全部」的 `.txt` 打成一个 ZIP。
 
 > 浏览器插件（userscript / Chrome MV3），**不改** A3 产品仓库。鉴权复用当前登录态与 AUTO Token，仓库内无任何密钥。
+
+**v1.0.12：** 新增「批量下载全部」（页面右侧单行「下载全部」，`variant=detail`）；「批量下载问答」路径不变（`variant=brief`）。同一勾选集；ZIP 内问答=`用户_最近一轮.txt`，全部=`用户_全部.txt`。面板 `v1.0.12`；仍仅手动点击，无自动下载。
 
 **v1.0.11：** 移除 Nov-20 leftover `autoDump*` / `dump-day` / `writeDumpStatus`；打开列表页**不会**自动下载；仅点击「批量下载问答」触发。面板显示 `v1.0.11`。
 
@@ -25,11 +27,10 @@
 | 能力 | 说明 |
 |------|------|
 | 勾选 / 全选本页 | 右下角面板列出本页 `data-row-key`（只读页面表格，不改 DOM 结构） |
-| 「批量下载问答」 | 对勾选会话逐个拉取与单行「下载问答」相同的 payload |
-| 打包 | `execution-qa-YYYYMMDD-HHmmss.zip` |
-| 条目命名 | `{用户}_{最近一轮}.txt`（从列表列读取；非法字符清洗；重名追加短 session 后缀） |
-
-「下载全部」（`variant=detail`）不在本插件范围内。
+| 「批量下载问答」 | 对勾选会话拉取与单行「下载问答」相同的 payload（`variant=brief`） |
+| 「批量下载全部」 | 对勾选会话拉取与单行「下载全部」相同的 payload（`variant=detail`） |
+| 打包 | 问答 `execution-qa-YYYYMMDD-HHmmss.zip`；全部 `execution-full-YYYYMMDD-HHmmss.zip` |
+| 条目命名 | 问答 `{用户}_{最近一轮}.txt`；全部 `{用户}_全部.txt`（非法字符清洗；重名追加短 session 后缀） |
 
 ## 接口（从线上 JS 还原）
 
@@ -40,6 +41,9 @@ GET https://api.a3database.cn/api/v1/sys/user-tokens/me/auto
   Cookie: <页面登录态>
 
 GET https://agent.a3database.cn/scope/admin/conversations/{sessionId}/download?variant=brief
+  Authorization: Bearer <AUTO token>
+
+GET https://agent.a3database.cn/scope/admin/conversations/{sessionId}/download?variant=detail
   Authorization: Bearer <AUTO token>
 ```
 
@@ -65,7 +69,7 @@ Chrome：**MAIN** `page-bridge.js`（鉴权）+ **ISOLATED** `content.js`（UI�
 2. 打开本仓库文件：[`userscript/a3-execution-log-batch-qa.user.js`](./userscript/a3-execution-log-batch-qa.user.js)  
    - GitHub：点 **Raw**，油猴一般会提示安装；或复制全文 → 油猴「添加新脚本」粘贴保存。
 3. 打开执行记录列表页并刷新。
-4. 表格左侧出现勾选框，上方出现「批量下载问答」。
+4. 表格左侧出现勾选框，上方出现「批量下载问答」与「批量下载全部」。
 
 ### 方式 B：Chrome / Edge MV3 扩展（开发者模式）
 
@@ -83,7 +87,8 @@ plugins/execution-log-batch-qa/
 └── extension/
     ├── manifest.json                # MV3：MAIN bridge + ISOLATED UI
     ├── page-bridge.js
-    └── content.js
+    ├── content.js
+    └── background.js
 ```
 
 ## 使用注意
@@ -91,9 +96,11 @@ plugins/execution-log-batch-qa/
 - 须已登录 A3，且 AUTO Token 可用（页面能点「下载问答」即可）。
 - 仅列表视图生效；点进单会话详情后工具条会隐藏。
 - 大批量时串行请求，避免打爆接口；失败会话会在状态栏/控制台提示，成功的仍会进 ZIP。
+- **禁止**打开页面自动下载；下载只能由用户点击面板按钮触发。
 
 ## 验证建议
 
-1. 登录生产/测试执行记录页，确认单行「下载问答」正常。
-2. 启用插件后刷新，勾选 2～3 行 →「批量下载问答」。
-3. 解压 ZIP，条目内容应与分别点「下载问答」一致。
+1. 登录生产/测试执行记录页，确认单行「下载问答」与「下载全部」正常。
+2. 启用插件后刷新，面板显示 `v1.0.12`；打开列表**不**自动出 ZIP。
+3. 勾选 2～3 行 →「批量下载问答」→ 解压 ZIP，条目应与分别点「下载问答」一致（`用户_最近一轮.txt`）。
+4. 同一勾选 →「批量下载全部」→ 解压 ZIP，条目应与分别点「下载全部」一致（`用户_全部.txt`）。
